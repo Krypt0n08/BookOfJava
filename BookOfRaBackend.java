@@ -3,17 +3,17 @@ import java.util.List;
 import java.util.Random;
 
 public class BookOfRaBackend {
+    /*Variables*/
 
     public static final int ROWS = 3;
     public static final int COLS = 5;
 
-    // Klassische Gewinnlinien (Zeilen-Indizes 0..2 für Spalten 0..4)
     private static final int[][] PAYLINES = {
-            {1, 1, 1, 1, 1}, // Mitte
-            {0, 0, 0, 0, 0}, // Oben
-            {2, 2, 2, 2, 2}, // Unten
-            {0, 1, 2, 1, 0}, // V-Linie
-            {2, 1, 0, 1, 2}  // Umgekehrte V-Linie
+            {0, 0, 0, 0, 0},
+            {1, 1, 1, 1, 1},
+            {2, 2, 2, 2, 2},
+            {0, 1, 2, 1, 0},
+            {2, 1, 0, 1, 2}
     };
 
     public static class SpinResult {
@@ -42,8 +42,8 @@ public class BookOfRaBackend {
     }
 
     private final Random random = new Random();
-    private double balance = 1000.00;
-    private double bet = 1.00;
+    private double balance = 100.00;
+    private double bet = 10.00;
     private int freeSpinsRemaining = 0;
     private Symbol specialSymbol = null;
 
@@ -69,10 +69,10 @@ public class BookOfRaBackend {
 
     public void changeBet(double delta) {
         if (freeSpinsRemaining > 0) {
-            return; // Einsatz während Freispielen fixiert
+            return;
         }
-        double updated = Math.round((bet + delta) * 100.0) / 100.0;
-        if (updated >= 0.50 && updated <= 50.00) {
+        double updated = Math.round((bet + delta) * 100.0) / 100.0; //bc Math.round returns a long
+        if (updated >= 0.50 && updated <= 50.00) { //bet can not be higher than 50€ and lower than 0.5€
             bet = updated;
         }
     }
@@ -83,101 +83,148 @@ public class BookOfRaBackend {
     }
 
     public SpinResult spin() {
-        boolean isFreeSpin = freeSpinsRemaining > 0;
-        if (!isFreeSpin) {
-            balance -= bet;
-        } else {
-            freeSpinsRemaining--;
-        }
-
+        boolean isFreeSpin = minusOneSpin();
         Symbol[][] grid = generateGrid();
         List<String> winDetails = new ArrayList<>();
-        double totalWin = 0.0;
 
-        // 1. Reguläre Gewinnlinien auswerten (Buch wirkt als Wild)
+        double totalWin = evaluateAllPaylines(grid, winDetails);
+
+        int booksCount = countBooks(grid);
+        int freeSpinsAwarded = awardFreeSpinsIfTriggered(booksCount, winDetails);
+
+        if (isFreeSpin && specialSymbol != null) {
+            totalWin += evaluateSpecialSymbol(grid, winDetails);
+        }
+
+        totalWin = roundToCent(totalWin);
+        finishSpin(totalWin);
+
+        return new SpinResult(
+                grid,
+                totalWin,
+                booksCount,
+                freeSpinsAwarded,
+                specialSymbol,
+                winDetails
+        );
+    }
+
+    private boolean minusOneSpin() {
+        /*also checks if it is a free spin*/
+        if (freeSpinsRemaining > 0) {
+            freeSpinsRemaining--;
+            return true;
+        }
+        balance = roundToCent(balance - bet);
+        return false;
+    }
+
+    private double evaluateAllPaylines(Symbol[][] grid, List<String> winDetails) {
+        double sum = 0.0;
         for (int lineIdx = 0; lineIdx < PAYLINES.length; lineIdx++) {
-            int[] line = PAYLINES[lineIdx];
-            Symbol target = findBaseSymbol(line, grid);
-            if (target == null) {
-                continue;
-            }
+            sum += evaluateSinglePayline(lineIdx, PAYLINES[lineIdx], grid, winDetails);
+        }
+        return sum;
+    }
 
-            int matchCount = 0;
-            for (int col = 0; col < COLS; col++) {
-                Symbol current = grid[line[col]][col];
-                if (current == target || current.isBook()) {
-                    matchCount++;
-                } else {
+    private double evaluateSinglePayline(int lineIdx, int[] line, Symbol[][] grid, List<String> winDetails) {
+        Symbol target = findBaseSymbol(line, grid);
+        if (target == null) {
+            return 0.0;
+        }
+
+        int matchCount = countLineMatches(line, grid, target);
+        int multiplier = target.getPayoutMultiplier(matchCount);
+        if (multiplier <= 0) {
+            return 0.0;
+        }
+
+        double lineWin = bet * multiplier;
+        winDetails.add(String.format("Linie %d: %dx %s (+%.2f €)", lineIdx + 1, matchCount, target.getLabel(), lineWin));
+        return lineWin;
+    }
+
+    private int countLineMatches(int[] line, Symbol[][] grid, Symbol target) {
+        int matches = 0;
+        for (int collum = 0; collum < COLS; collum++) {
+            Symbol current = grid[line[collum]][collum];
+            if (current == target || current.isBook()) {
+                matches++;
+            } else {
+                break;
+            }
+        }
+        return matches;
+    }
+
+    private int awardFreeSpinsIfTriggered(int booksCount, List<String> winDetails) {
+        if (booksCount < 3) {
+            return 0;
+        }
+
+        int awarded = 10;
+        freeSpinsRemaining += awarded;
+        if (specialSymbol == null) {
+            specialSymbol = pickRandomSpecialSymbol();
+        }
+
+        winDetails.add(String.format("Freispiele: %dx Buch -> +%d Freispiele (Spezial: %s)", booksCount, awarded, specialSymbol.getLabel()));
+        return awarded;
+    }
+
+    private double evaluateSpecialSymbol(Symbol[][] grid, List<String> winDetails) {
+        int matchingReels = countReelsWithSymbol(grid, specialSymbol);
+        int multiplier = specialSymbol.getPayoutMultiplier(matchingReels);
+        if (multiplier <= 0) {
+            return 0.0;
+        }
+
+        double specialWin = bet * multiplier * PAYLINES.length;
+        winDetails.add(String.format("Spezial-Symbol (%s) in %d Walzen (+%.2f €)", specialSymbol.getLabel(), matchingReels, specialWin));
+        return specialWin;
+    }
+
+    private int countReelsWithSymbol(Symbol[][] grid, Symbol target) {
+        int reels = 0;
+        for (int collum = 0; collum < COLS; collum++) {
+            for (int row = 0; row < ROWS; row++) {
+                if (grid[row][collum] == target) {
+                    reels++;
                     break;
                 }
             }
-
-            int multiplier = target.getPayoutMultiplier(matchCount);
-            if (multiplier > 0) {
-                double lineWin = bet * multiplier;
-                totalWin += lineWin;
-                winDetails.add(String.format("Linie %d: %dx %s (+%.2f €)", lineIdx + 1, matchCount, target.getLabel(), lineWin));
-            }
         }
+        return reels;
+    }
 
-        // 2. Bücher zählen & ggf. Freispiele auslösen
-        int booksCount = countBooks(grid);
-        int freeSpinsAwarded = 0;
-        if (booksCount >= 3) {
-            freeSpinsAwarded = 10;
-            freeSpinsRemaining += freeSpinsAwarded;
-            if (specialSymbol == null) {
-                specialSymbol = pickRandomSpecialSymbol();
-            }
-            winDetails.add(String.format("Freispiele: %dx Buch -> +%d Freispiele (Spezial: %s)",
-                    booksCount, freeSpinsAwarded, specialSymbol.getLabel()));
-        }
-
-        // 3. Im Freispielmodus: Expandierendes Spezial-Symbol prüfen
-        if (isFreeSpin && specialSymbol != null) {
-            int colsWithSpecial = 0;
-            for (int col = 0; col < COLS; col++) {
-                for (int row = 0; row < ROWS; row++) {
-                    if (grid[row][col] == specialSymbol) {
-                        colsWithSpecial++;
-                        break;
-                    }
-                }
-            }
-            int specialMult = specialSymbol.getPayoutMultiplier(colsWithSpecial);
-            if (specialMult > 0) {
-                double specialWin = bet * specialMult * PAYLINES.length;
-                totalWin += specialWin;
-                winDetails.add(String.format("Spezial-Symbol (%s) in %d Walzen (+%.2f €)",
-                        specialSymbol.getLabel(), colsWithSpecial, specialWin));
-            }
-        }
-
-        totalWin = Math.round(totalWin * 100.0) / 100.0;
-        balance = Math.round((balance + totalWin) * 100.0) / 100.0;
-
+    private void finishSpin(double totalWin) {
+        /*sets the balance at the end of the spin*/
+        balance = roundToCent(balance + totalWin);
         if (freeSpinsRemaining == 0) {
             specialSymbol = null;
         }
-
-        return new SpinResult(grid, totalWin, booksCount, freeSpinsAwarded, specialSymbol, winDetails);
     }
+
+    private double roundToCent(double value) {
+        return Math.round(value * 100.0) / 100.0;
+    }
+
 
     private Symbol[][] generateGrid() {
         Symbol[][] grid = new Symbol[ROWS][COLS];
-        for (int r = 0; r < ROWS; r++) {
-            for (int c = 0; c < COLS; c++) {
-                grid[r][c] = getRandomSymbol();
+        for (int row = 0; row < ROWS; row++) {
+            for (int collum = 0; collum < COLS; collum++) {
+                grid[row][collum] = getRandomSymbol();
             }
         }
         return grid;
     }
 
     private Symbol findBaseSymbol(int[] line, Symbol[][] grid) {
-        for (int col = 0; col < COLS; col++) {
-            Symbol s = grid[line[col]][col];
-            if (!s.isBook()) {
-                return s;
+        for (int collum = 0; collum < COLS; collum++) {
+            Symbol symbol = grid[line[collum]][collum];
+            if (!symbol.isBook()) {
+                return symbol;
             }
         }
         return Symbol.BOOK;
@@ -185,9 +232,9 @@ public class BookOfRaBackend {
 
     private int countBooks(Symbol[][] grid) {
         int count = 0;
-        for (int r = 0; r < ROWS; r++) {
-            for (int c = 0; c < COLS; c++) {
-                if (grid[r][c].isBook()) {
+        for (int row = 0; row < ROWS; row++) {
+            for (int collum = 0; collum < COLS; collum++) {
+                if (grid[row][collum].isBook()) {
                     count++;
                 }
             }
